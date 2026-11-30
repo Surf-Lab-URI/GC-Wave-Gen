@@ -8,7 +8,7 @@ resultsfname = [LONG, 'Results_Surflab/results.mat'];
 load(resultsfname,"exps")
 
 %% Plot surface variance for one experiment
-ii = 11;
+ii = 1;
 % 5 is pretty good
 % 9 has a location where the temp and surface jump together
 exp_name = exps{ii}.exp_name
@@ -37,7 +37,7 @@ IRDir = IRDir(3:end-1);
 itemp = 1;
 itempmaxm = 1;
 clear tempss tempssmaxm eta_PIV_xs eta_PIV_xmaxms
-for tImg = 13.8:(1/7.2):21
+for tImg = 10:(1/7.2):40%13.8:(1/7.2):21
     [~,surfIdx] = min(abs(t_eta-tImg));
     if mod(surfIdx,2) == 0
         surfIdx = surfIdx-1;
@@ -72,7 +72,7 @@ for tImg = 13.8:(1/7.2):21
     ir = IR.img(202:511,290)';
     x_ir = IR.DX*(0:length(ir)-1)-0.002;
     
-    eta_PIV = -CropSurfToPIVDims(eta(surfIdx,:),false);
+    eta_PIV = CropSurfToPIVDims(eta(surfIdx,:),false);
     x_eta_PIV = (0:length(eta_PIV)-1)*Surfs.dx;
     
 
