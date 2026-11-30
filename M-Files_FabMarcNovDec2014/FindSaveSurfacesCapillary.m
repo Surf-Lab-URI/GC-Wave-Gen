@@ -23,6 +23,9 @@ if ~isfolder(runResultsDir)
     mkdir(runResultsDir)
 end
 
+% Create results file for all experiments. If it already exists, save the old
+% version as a new file with the creation data in the name. Overwrite the
+% original with the new output file.
 resultsfname = [LONG, 'Results_Surflab/results.mat'];
 if ~isfile(resultsfname)
     save(resultsfname,'-v7.3')
@@ -95,8 +98,8 @@ for image_pair_number = 0:number_of_pair-1
         fprintf('No surface for image_pair_number = %d\n',image_pair_number)
     end
 end
-eta = (surfs-mean(surfs(1:20,:),'all'))*dx;
-x_eta = (0:(size(eta,1)-1))*dx;
+eta = -(surfs-mean(surfs(1:20,:),'all'))*dx;
+x_eta = (0:(size(eta,2)-1))*dx;
 
 toc
 %% Make Struct to save surfs
