@@ -227,17 +227,101 @@ end
 
 %% Plot Wavenumber Spectrum
 nX = size(eta,2);
+dk0 = 2*pi/(nX*Surfs.dx); % native bin size: 2*pi over the length of the observation window
 
-kspec_mag = abs(fft(eta-mean(eta,2),nX,2));
+% Wavenumber bin size (m^-1). [] uses the native bin size dk0.
+%   dk_bin < dk0: eta is zero-padded before the FFT. This samples the spectrum
+%                 on a finer grid but does NOT add resolution, which stays dk0;
+%                 neighbouring bins are then correlated.
+%   dk_bin > dk0: FFT bins are averaged in groups (band averaging), which
+%                 smooths the spectrum at the cost of resolution. A whole
+%                 multiple such as 3*dk0 averages native bins directly;
+%                 otherwise eta is first zero-padded to a grid that divides dk_bin.
+% The FFT length is an integer, so the bin size actually used can differ from
+% dk_bin by a few parts in 10^4. It is printed below.
+dk_bin = [];
+
+% Taper eta with a Hann window before the FFT (true/false).
+%   The FFT treats eta as one period of a repeating signal, so mismatched ends
+%   act as a step that leaks power to all wavenumbers, falling off as 1/k^2.
+%   (In ExpLCL_1_03 at 22-30 s that is a few % of the power below 500 m^-1 but
+%   nearly all of it above ~2000 m^-1.) Native bins see the step
+%   eta(1)-eta(end); the zero-padded points between them see eta(1)+eta(end)
+%   instead, so without the taper zero-padding changes the leakage from row to
+%   row. The taper takes both ends to zero, which removes the step and makes
+%   zero-padding harmless, at the cost of widening the resolution to about
+%   1.5*dk0 (little loss when dk_bin > dk0). false gives the untapered spectrum.
+taper = true;
+
+% Moving mean of the spectra in time: window length in seconds, [] for none.
+%   Each plotted spectrum is the mean of the spectra of all frames within
+%   +-t_avg/2 of it, which reduces the frame-to-frame noise at the cost of time
+%   resolution. The spectra are averaged, not eta: averaging eta in time would
+%   cancel propagating waves. Frames are unevenly spaced (frames a and b of a
+%   pair are 0.01 s apart, pairs are ~0.139 s apart), so the window is set by
+%   the frame times rather than a number of frames. Frames a and b of one pair
+%   show nearly the same surface, so the noise only drops once the window spans
+%   several pairs. Near the start and end of the record the window is cut
+%   short, so fewer frames are averaged there.
+t_avg = 0.3;
+
+if isempty(dk_bin)
+    nAvg = 1;   % FFT bins averaged into each plotted bin
+    nFFT = nX;  % FFT length; nFFT > nX means zero-padding
+else
+    assert(dk_bin > 0, 'dk_bin must be positive, or [] for the native bin size')
+    nAvg = max(1, ceil(dk_bin/dk0 - 1e-6));
+    nFFT = round(nAvg*2*pi/(dk_bin*Surfs.dx)); % always >= nX, so no data is cut off
+end
+dk_fft = 2*pi/(nFFT*Surfs.dx); % FFT bin size
+dk = nAvg*dk_fft;              % plotted bin size
+fprintf('Wavenumber bins: dk = %.4g m^-1 (native %.4g m^-1; FFT length %d, %d FFT bin(s) per plotted bin); taper %s\n', ...
+    dk, dk0, nFFT, nAvg, mat2str(taper))
+
+if taper
+    w = 0.5 - 0.5*cos(2*pi*(0:nX-1)/(nX-1)); % Hann window, exactly zero at both ends
+else
+    w = ones(1,nX);
+end
+% Remove the window-weighted mean, so the tapered record has zero mean and no
+% leftover mean leaks into the lowest bins, then taper. With no taper this is
+% the plain mean.
+eta_w = (eta - sum(eta.*w,2)/sum(w)).*w;
+kspec_mag = abs(fft(eta_w,nFFT,2));
 
 %Calculate contribution to total variance by each wavenumber, normalized by wavenumber bandwidth
-%Sum of kspec_mag_n*(k step size) = kspec_mag_n*(2*pi/nX/Surfs.dx) is equal to
-%the total variance
-kspec_vareta_n = kspec_mag.^2/(nX-1)*Surfs.dx/(2*pi); 
+%Sum of kspec_vareta_n*(k step size) = kspec_vareta_n*(2*pi/nFFT/Surfs.dx) over all nFFT
+%bins is equal to the total variance. Divide by the number of data points (nX-1),
+%not nFFT: that is what keeps the sum equal to the variance when eta is zero-padded.
+%Dividing by mean(w.^2) restores the power the taper removes. With the taper the
+%sum is then a variance weighted towards the middle of the record, which equals
+%Var[eta] only where eta is statistically uniform along x. Where much of the
+%variance is a tilt across the window it comes out lower: in ExpLCL_1_03 the
+%median is 0.97 of Var[eta] for 22-30 s (tilt ~1% of the variance) but 0.40-0.50
+%before and after (tilt a median 30% of the variance over the whole run).
+kspec_vareta_n = kspec_mag.^2/(nX-1)*Surfs.dx/(2*pi)/mean(w.^2);
+
+% Keep 0 <= k <= Nyquist (the rest of the FFT holds the negative wavenumbers),
+% then average groups of nAvg FFT bins. Averaging a density keeps sum*dk the same.
+nBins = floor((floor(nFFT/2)+1)/nAvg);
+kspec_vareta_k = reshape(kspec_vareta_n(:,1:nBins*nAvg),size(eta,1),nAvg,nBins);
+kspec_vareta_k = reshape(mean(kspec_vareta_k,2),size(eta,1),nBins);
+k_bin = mean(reshape((0:nBins*nAvg-1)*dk_fft,nAvg,nBins),1); % bin centres
+
+% Moving mean in time over the window [t - t_avg/2, t + t_avg/2], ends included
+if isempty(t_avg)
+    kspec_vareta_kt = kspec_vareta_k;
+else
+    assert(t_avg > 0, 't_avg must be positive, or [] for no time averaging')
+    kspec_vareta_kt = movmean(kspec_vareta_k,[t_avg/2,t_avg/2],1,'SamplePoints',Surfs.t);
+    nFramesAvg = movsum(ones(size(Surfs.t)),[t_avg/2,t_avg/2],'SamplePoints',Surfs.t);
+    fprintf('Time averaging: moving mean over %.3g s, %d frames per window (as few as %d at the ends of the record)\n', ...
+        t_avg, round(median(nFramesAvg)), min(nFramesAvg))
+end
 
 figure(13)
 hold off
-imagesc(kspec_mag.^2/(nX-1)*Surfs.dx/(2*pi),'XData',2*pi*(1/(nX*Surfs.dx)*(0:nX-1)),'YData',Surfs.t,[1e-11,1e-8])
+imagesc(kspec_vareta_kt,'XData',k_bin,'YData',Surfs.t,[1e-11,1e-8])
 hold on
 set(gca,'FontSize',24,'TickLabelInterpreter','latex','ColorScale', 'log')
 xlim([0,500])
@@ -250,7 +334,7 @@ c.Label.Interpreter = 'latex';
 c.Label.String = "Wavenumber contribution to Var[$\eta$] ($\mathrm{m^3}$)";
 c.Label.FontSize = 24;
 c.TickLabelInterpreter = 'latex';
-s = [DataPath(end-23:end-18), '\_', DataPath(end-16:end-10), '\_', DataPath(end-8:end-6), '\_', DataPath(end-4:end-1)];
+s = ['ExpLCL\_',exp_name(8),'\_',exp_name(end-1:end)];
 title(s,'Interpreter','latex')
 %% Plot IR cam temperature and surface elevation together V2
 IRDir = dir([LONG exp_name '/IRMat/']);
