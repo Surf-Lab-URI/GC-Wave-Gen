@@ -82,7 +82,12 @@ ir(1) = i;
 [~,i] = min(abs(Surfs.t-tfit_f)); 
 ir(2) = i;
 
-eta_var_fit = fit(Surfs.t(ir(1):ir(2)),eta_var(ir(1):ir(2)),'exp1');
+% Fit eta_var scaled to order 1, against time from the first point; the growth
+% rate b is unaffected by both. Unscaled, the sum of squares (~1e-14 m^4) is
+% already below fit's default tolerance (1e-6), so fit returns its starting
+% guess without iterating.
+eta_var_scale = max(eta_var(ir(1):ir(2)));
+eta_var_fit = fit(Surfs.t(ir(1):ir(2))-Surfs.t(ir(1)),eta_var(ir(1):ir(2))/eta_var_scale,'exp1');
 
 % Set up color pallet
 co = colororder('gem');
@@ -117,7 +122,7 @@ title(ax1_title,'Interpreter','latex')
 s = sprintf('Points %.2f s to %.2f s',tfit_i,tfit_f);
 p1_3 = plot(ax1_1,Surfs.t(ir(1):ir(2)),eta_var(ir(1):ir(2)),'.k', 'MarkerSize',15,'DisplayName',s);
 fit_line_t = (Surfs.t(ir(1)):0.01:Surfs.t(ir(2)))';
-fit_line = eta_var_fit.a.*exp(fit_line_t.*eta_var_fit.b);
+fit_line = eta_var_scale*eta_var_fit.a.*exp((fit_line_t-Surfs.t(ir(1))).*eta_var_fit.b);
 s = sprintf('Fit %.2f s to %.2f s, Growth Rate %.2f 1/s',tfit_i,tfit_f,eta_var_fit.b);
 p1_4 = plot(ax1_1,fit_line_t, fit_line, '-r', 'LineWidth',3,'DisplayName',s);
 hold off
@@ -263,7 +268,7 @@ taper = true;
 %   show nearly the same surface, so the noise only drops once the window spans
 %   several pairs. Near the start and end of the record the window is cut
 %   short, so fewer frames are averaged there.
-t_avg = 0.3;
+t_avg = [];
 
 if isempty(dk_bin)
     nAvg = 1;   % FFT bins averaged into each plotted bin
@@ -336,6 +341,126 @@ c.Label.FontSize = 24;
 c.TickLabelInterpreter = 'latex';
 s = ['ExpLCL\_',exp_name(8),'\_',exp_name(end-1:end)];
 title(s,'Interpreter','latex')
+%% Plot Wavenumber Bin Energy vs Time
+% Energy (variance of eta) in selected wavenumber bins as a function of time,
+% with optional exponential fits. Uses the spectrum from "Plot Wavenumber
+% Spectrum", so run that section first: its dk_bin, taper and t_avg settings
+% apply here too.
+
+% Bins to plot: indices into k_bin, the bin centres from the spectrum section.
+% Bin 1 is the lowest bin (centred on or near k = 0), and which wavenumber an
+% index means depends on dk_bin. find(k_bin >= 150, 1) gives the first bin
+% centred at or above 150 m^-1.
+bin_idx = [3,4,5,6,9];
+
+% Exponential fits a*exp(b*t), drawn like the fit in "Synopsis Plots".
+%   fit_bins:   which of bin_idx to fit; [] for none.
+%   fit_window: [t_start t_end] in s. One row applies to every fitted bin;
+%               otherwise give one row per entry of fit_bins.
+% b is the growth rate of the energy, which is twice that of the amplitude.
+fit_bins = 3;
+fit_window = [25 30];
+
+bin_log_y = true;      % log y axis, on which exponential growth is a straight line
+t_lim = trange;        % time axis limits (s), from the first section
+show_pair_num = true;  % pair numbers along the top axis, as in "Synopsis Plots"
+
+assert(exist('kspec_vareta_kt','var') == 1, 'Run the "Plot Wavenumber Spectrum" section first')
+assert(~isempty(bin_idx) && all(bin_idx == round(bin_idx)) && all(bin_idx >= 1 & bin_idx <= numel(k_bin)), ...
+    'bin_idx must be whole numbers from 1 to numel(k_bin) = %d', numel(k_bin))
+assert(all(ismember(fit_bins, bin_idx)), 'every entry of fit_bins must also be in bin_idx')
+if ~isempty(fit_bins)
+    assert(size(fit_window,2) == 2 && any(size(fit_window,1) == [1, numel(fit_bins)]), ...
+        'fit_window must be one [t_start t_end] row, or one row per entry of fit_bins')
+    assert(all(fit_window(:,2) > fit_window(:,1)), 'each fit_window row must be [t_start t_end] with t_end > t_start')
+    fit_window = repmat(fit_window, numel(fit_bins)/size(fit_window,1), 1);
+end
+
+% Variance of eta in each bin: spectral density times bin width (m^2)
+E_bin = kspec_vareta_kt(:,bin_idx)*dk;
+
+co_be = orderedcolors('gem');
+
+figure(14)
+clf
+tlay_be = tiledlayout(1,1);
+ax_be = axes(tlay_be);
+ax_be.Layout.Tile = 1;
+hold(ax_be,'on')
+p_be = gobjects(1,numel(bin_idx));
+for ib = 1:numel(bin_idx)
+    s = sprintf('Bin %d: $k = %.1f\\ \\mathrm{m^{-1}}$', bin_idx(ib), k_bin(bin_idx(ib)));
+    p_be(ib) = plot(ax_be,Surfs.t,E_bin(:,ib),'LineWidth',3,'Color',co_be(mod(ib-1,size(co_be,1))+1,:),'DisplayName',s);
+end
+
+% Exponential fits: points used in black, fit line in red, as in "Synopsis Plots"
+p_be_fit = gobjects(1,2*numel(fit_bins));
+growth_rate = nan(numel(fit_bins),1);    % b for each entry of fit_bins (1/s)
+growth_rate_ci = nan(numel(fit_bins),2); % its 95% confidence interval
+for jf = 1:numel(fit_bins)
+    ib = find(bin_idx == fit_bins(jf), 1);
+    t1 = fit_window(jf,1);
+    t2 = fit_window(jf,2);
+    inFit = Surfs.t >= t1 & Surfs.t <= t2;
+    assert(nnz(inFit) >= 3, 'fit_window [%g %g] s holds fewer than 3 frames', t1, t2)
+    tf = Surfs.t(inFit);
+    yf = E_bin(inFit,ib);
+    % Fit energy scaled to order 1, against time from the first point; b is
+    % unaffected by both. Unscaled, the sum of squares (~1e-14 m^4) is already
+    % below fit's default tolerance (1e-6), so it stops at its starting guess
+    % without iterating.
+    yScale = max(yf);
+    bin_fit = fit(tf-tf(1),yf/yScale,'exp1');
+    ci = confint(bin_fit);
+    growth_rate(jf) = bin_fit.b;
+    growth_rate_ci(jf,:) = ci(:,2)';
+    fprintf('Bin %d (k = %.1f m^-1), %.2f-%.2f s: growth rate %.3f 1/s (95%% CI %.3f to %.3f), %d frames\n', ...
+        fit_bins(jf), k_bin(fit_bins(jf)), t1, t2, growth_rate(jf), growth_rate_ci(jf,:), nnz(inFit))
+
+    s = sprintf('Bin %d points %.2f s to %.2f s',fit_bins(jf),t1,t2);
+    p_be_fit(2*jf-1) = plot(ax_be,tf,yf,'.k','MarkerSize',15,'DisplayName',s);
+    fit_line_t = (tf(1):0.01:tf(end))';
+    fit_line = yScale*bin_fit.a.*exp((fit_line_t-tf(1)).*bin_fit.b);
+    s = sprintf('Bin %d fit %.2f s to %.2f s, Growth Rate %.2f 1/s',fit_bins(jf),t1,t2,bin_fit.b);
+    p_be_fit(2*jf) = plot(ax_be,fit_line_t,fit_line,'-r','LineWidth',3,'DisplayName',s);
+end
+hold(ax_be,'off')
+
+if bin_log_y
+    ax_be.YScale = 'log';
+end
+set(ax_be,'FontSize',18)
+set(ax_be,'TickLabelInterpreter','latex')
+set(ax_be,'XLim',t_lim)
+ax_be.Box = 'off';
+xlabel(ax_be,'Time (s)','Interpreter','latex')
+ylabel(ax_be,'$\mathrm{Var}[\eta]$ in bin $\mathrm{(m^2)}$','Interpreter','latex')
+legend(ax_be,[p_be,p_be_fit],'Interpreter','latex','Location','northwest')
+
+s = sprintf('ExpLCL\\_%s\\_%s, $\\Delta k = %.1f\\ \\mathrm{m^{-1}}$',exp_name(8),exp_name(end-1:end),dk);
+if ~isempty(t_avg)
+    s = [s, sprintf(', %.2g s moving mean',t_avg)];
+end
+
+% pair number labels
+if show_pair_num
+    tickint = 10;
+    ax_be_top = axes(tlay_be);
+    ax_be_top.Layout.Tile = 1;
+    ax_be_top.Color = 'none';
+    ax_be_top.YAxis.Visible = 'off';
+    xticks(ax_be_top,Surfs.t(1:tickint:end))
+    xticklabels(ax_be_top,Surfs.pairNum(1:tickint:end))
+    set(ax_be_top,'XLim',t_lim)
+    ax_be_top.XAxisLocation = 'top';
+    ax_be_top.XAxis.FontSize = 6;
+    ax_be_top.XAxis.Color = [0.5,0.5,0.5];
+    set(ax_be_top,'TickLabelInterpreter','latex')
+    linkaxes([ax_be,ax_be_top],'x')
+    title(ax_be_top,s,'Interpreter','latex','FontSize',18) % above the pair numbers
+else
+    title(ax_be,s,'Interpreter','latex')
+end
 %% Plot IR cam temperature and surface elevation together V2
 IRDir = dir([LONG exp_name '/IRMat/']);
 IRDir = IRDir(3:end-1);
